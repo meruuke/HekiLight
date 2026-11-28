@@ -1058,7 +1058,10 @@ local function LearnTick(primaryID)
     if p.prev then LearnBump(trans, "2:" .. p.prev .. ":" .. p.from .. ":" .. p.proc, primaryID) end
     LearnBump(trans, "1:" .. p.from .. ":" .. p.proc, primaryID)
     LearnBump(trans, "0:" .. p.from, primaryID)
-    if p.slot2 then
+    -- Accuracy only counts when the next suggestion is a different spell:
+    -- slot 2 never repeats slot 1, so a repeat can't be shown there.
+    local scorable = primaryID ~= p.from
+    if p.slot2 and scorable then
         lt.tot = lt.tot + 1
         if p.slot2 == primaryID then lt.hit = lt.hit + 1 end
         if p.slot2Pred then
@@ -1066,7 +1069,7 @@ local function LearnTick(primaryID)
             if p.slot2 == primaryID then lt.predHit = lt.predHit + 1 end
         end
     end
-    if p.base2 then
+    if p.base2 and scorable then
         lt.baseTot = lt.baseTot + 1
         if p.base2 == primaryID then lt.baseHit = lt.baseHit + 1 end
     end
@@ -1131,9 +1134,9 @@ local function PushQueue(sid, rslot, overrideID, onCD, predicted)
 end
 
 -- Lookup for PredictChain: is `id` (an effective ID) showable right now?
-local predictPrimaryID = nil
+-- Only off-cooldown candidates qualify; candCache already excludes the primary,
+-- so a secondary slot never repeats the spell shown in slot 1.
 local function PredictAllowed(id)
-    if id == predictPrimaryID then return true end
     for j = 1, candCount do
         local c = candCache[j]
         if (c.overrideSpellID or c.spellID) == id then return true end
@@ -1193,22 +1196,18 @@ local function GetSuggestionQueue(n)
             if candCount > 0 then
                 lastBase2 = candCache[1].overrideSpellID or candCache[1].spellID
             end
-            -- Learned predictions go first (db.learnNextSpell); the primary itself
-            -- may be predicted again (e.g. a builder pressed twice in a row).
-            predictPrimaryID = primaryID
+            -- Learned predictions go first (db.learnNextSpell). The primary is
+            -- never repeated: if the RA usually suggests it twice in a row, the
+            -- next most likely other spell is shown instead.
             local nPred = PredictChain(primaryID, n - 1, PredictAllowed)
             for k = 1, nPred do
                 local id = predictScratch[k]
-                if id == primaryID then
-                    PushQueue(primaryID, primarySlot, false, false, true)
-                else
-                    for j = 1, candCount do
-                        local c = candCache[j]
-                        if not c.used and (c.overrideSpellID or c.spellID) == id then
-                            c.used = true
-                            PushQueue(c.spellID, c.realSlotID, c.overrideSpellID, false, true)
-                            break
-                        end
+                for j = 1, candCount do
+                    local c = candCache[j]
+                    if not c.used and (c.overrideSpellID or c.spellID) == id then
+                        c.used = true
+                        PushQueue(c.spellID, c.realSlotID, c.overrideSpellID, false, true)
+                        break
                     end
                 end
             end
