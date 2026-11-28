@@ -181,24 +181,6 @@ if GetLocale() == "ptBR" then
     L["Out-of-range tint disabled."]    = "Tinta fora de alcance desativada."
     L["Proc glow border enabled."]      = "Borda de proc ativada."
     L["Proc glow border disabled."]     = "Borda de proc desativada."
-    L["Next-spell learning enabled. Slots 2+ use your play once there is enough data."]
-        = "Aprendizado do próximo feitiço ativado. Os espaços 2+ usam seu jogo quando houver dados suficientes."
-    L["Next-spell learning disabled."]  = "Aprendizado do próximo feitiço desativado."
-    L["Learned next-spell data cleared for this spec and loadout."]
-        = "Dados aprendidos apagados para esta especialização e configuração de talentos."
-    L["next-spell stats (this spec and loadout):"] = "estatísticas do próximo feitiço (esta especialização e talentos):"
-    L["Learning:"]                      = "Aprendizado:"
-    L["on"]                             = "ligado"
-    L["off"]                            = "desligado"
-    L["No data yet. Turn learning on and fight with the Rotation Assistant."]
-        = "Ainda sem dados. Ative o aprendizado e lute com o Assistente de Rotação."
-    L["Recent samples:"]                = "Amostras recentes:"
-    L["Slot 2 right:"]                  = "Acertos do espaço 2:"
-    L["...when it was a learned guess:"] = "...quando era um palpite aprendido:"
-    L["...plain rotation-list order:"]  = "...ordem simples da lista de rotação:"
-    L["Learn next spells"]              = "Aprender próximos feitiços"
-    L["Order slots 2+ by the spell the Rotation Assistant most often suggests next, learned from your fights. Guesses have a blue border. Check accuracy with /hkl stats."]
-        = "Ordena os espaços 2+ pelo feitiço que o Assistente de Rotação mais sugere em seguida, aprendido nas suas lutas. Palpites têm borda azul. Veja a precisão com /hkl stats."
     L["kbsize must be between 8 and 24."] = "kbsize deve estar entre 8 e 24."
     L["Keybind color set."]             = "Cor do atalho definida."
     L["Usage: /hkl kbcolor <r> <g> <b>  (values 0–1, e.g. 1 0.82 0 for yellow)"]

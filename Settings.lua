@@ -246,10 +246,6 @@ function BuildSettingsPanel()
         L["Pulse the icon border gold when the suggested spell has an active proc glow."],
         function() return db.showProcGlow end,
         function(v) db.showProcGlow = v; if not v then StopGlowPulse() end; Refresh() end)
-    CB(dispBody, cur, L["Learn next spells"],
-        L["Order slots 2+ by the spell the Rotation Assistant most often suggests next, learned from your fights. Guesses have a blue border. Check accuracy with /hkl stats."],
-        function() return db.learnNextSpell end,
-        function(v) db.learnNextSpell = v; Refresh() end)
     CB(dispBody, cur, L["Show proc-alert icon"],
         L["Show an extra icon to the left when a proc spell is active but not the main suggestion."],
         function() return db.showProcAlert end,
