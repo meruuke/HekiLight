@@ -13,7 +13,6 @@ Enable it in **Interface → Combat → Rotation Assistant**, then let HekiLight
 - 🎯 Shows up to **5 spell icons** from the rotation queue (default: 3, configurable)
 - 🥇 First icon is always the **currently highlighted suggestion** — the spell to cast right now
 - 🚫 Secondary slots **grey out** spells that are on cooldown
-- 🧠 **Learn next spells** (opt-in) — HekiLight learns which spell the Rotation Assistant usually suggests after the current one, per spec and talent loadout, and shows the most likely next spells in slots 2+ (blue border = learned guess). Check accuracy with `/hkl stats`
 - 🙈 **Ignore list** — permanently hide specific spells from the secondary slots via the settings panel or `/hkl ignore`
 - ⌨️ Displays the **keybind** for the primary spell (just like Hekili did)
 - 🔴 **Out-of-range fade** — icons desaturate and tint red on **every slot** when the spell can't reach your target, updating live as you move (just like Blizzard's Cooldown Manager)
@@ -62,9 +61,6 @@ Enable it in **Interface → Combat → Rotation Assistant**, then let HekiLight
 | `/hkl unignore <spellID>` | Restore a spell |
 | `/hkl ignorelist` | List all ignored spells |
 | `/hkl status` | Print Rotation Assistant state |
-| `/hkl learn on\|off` | Toggle learned next-spell prediction for slots 2+ |
-| `/hkl learn reset` | Forget learned data for the current spec and loadout |
-| `/hkl stats` | Show how often slot 2 matched the next suggestion |
 | `/hkl debug` | Toggle debug output |
 
 ---
@@ -73,7 +69,6 @@ Enable it in **Interface → Combat → Rotation Assistant**, then let HekiLight
 
 - **Blizzard controls the rotation logic.** Spell selection is determined by Blizzard's internal engine — HekiLight only reads and displays it. You cannot customise the APL or rotation order.
 - Requires Blizzard's Rotation Assistant to be enabled in Interface options.
-- **Learned next spells are guesses.** Addons can't read the rotation logic, so slots 2+ are predicted from what the Rotation Assistant suggested in your past fights. They are usually less accurate for proc-heavy specs, and slot 3+ is less accurate than slot 2.
 
 ---
 
