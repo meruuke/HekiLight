@@ -68,6 +68,7 @@ local DEFAULTS = {
     procAlertLocked   = true,           -- true = proc slot follows main display; false = drag independently
     procAlertX        = 0,              -- saved position when free (UIParent CENTER offset X)
     procAlertY        = 0,              -- saved position when free (UIParent CENTER offset Y)
+    learnNextSpell    = false,          -- order secondary slots by learned "most likely next" (opt-in)
 }
 
 -- Spells auto-added to dbChar.ignoredSpells on first load for the matching
@@ -124,7 +125,7 @@ local PLACEHOLDER_ICON    = "Interface\\Icons\\INV_Misc_QuestionMark"
 -- Pre-allocated suggestion queue — reused every poll to avoid per-frame table allocation.
 -- GetSuggestionQueue wipes and repopulates these in-place; callers index queue[1..n].
 local queueCache = {}
-for i = 1, MAX_SLOTS do queueCache[i] = { spellID = nil, realSlotID = nil, onCooldown = false, overrideSpellID = false } end
+for i = 1, MAX_SLOTS do queueCache[i] = { spellID = nil, realSlotID = nil, onCooldown = false, overrideSpellID = false, predicted = false } end
 local queueCount = 0  -- number of valid entries populated in the last GetSuggestionQueue call
 
 -- Last non-empty result from C_AssistedCombat.GetRotationSpells().
@@ -152,6 +153,7 @@ local function InitDB()
     if dbChar.ignoredSpells == nil then dbChar.ignoredSpells = {} end
     if dbChar.classDefaultsApplied == nil then dbChar.classDefaultsApplied = false end
     if dbChar.keybindOverrides == nil then dbChar.keybindOverrides = {} end
+    if dbChar.learn == nil then dbChar.learn = {} end  -- learned next-spell counts per spec:loadout
     -- Preserve previous session's log so it survives the /reload used to flush to disk.
     -- lastSessionLog = what was recorded before this reload; sessionLog = current session.
     HekiLightDB.lastSessionLog = HekiLightDB.sessionLog or {}
@@ -932,12 +934,213 @@ local function resolveSecondary(sid)
     return rslot, effectiveID
 end
 
+-- ── Learned Next-Spell Prediction ────────────────────────────────────────────
+-- The Rotation Assistant only exposes the *current* suggestion; the priority
+-- logic behind it is hidden. When db.learnNextSpell is on, HekiLight learns
+-- which suggestion the RA shows right after the player casts the current one,
+-- and uses those counts to order secondary slots by "most likely next".
+--
+-- It learns from the RA's suggestions, not from what the player presses, so
+-- off-rotation casts never teach it anything: a transition is only recorded
+-- when the player casts the spell that was being suggested.
+--
+-- Storage (per character): dbChar.learn[ctxKey] where ctxKey = "spec:loadout".
+--   .t[fromKey] = { n = total, [toSpellID] = count }
+--   .hit/.tot           slot-2 accuracy of whatever slot 2 showed
+--   .predHit/.predTot   slot-2 accuracy when slot 2 was a learned guess
+--   .baseHit/.baseTot   slot-2 accuracy of the plain rotation-list order
+-- fromKey has three levels, most specific first (backoff when data is thin):
+--   "2:prev:cur:proc"  "1:cur:proc"  "0:cur"
+-- proc = 1 when any Blizzard proc overlay is lit.
+
+local LEARN_MIN_SAMPLES = 6     -- a fromKey needs this many samples before it is trusted
+local LEARN_DECAY_AT    = 120   -- halve a fromKey's counts once it reaches this many (adapts to changes)
+local LEARN_SETTLE      = 0.15  -- seconds after a cast before the RA's next suggestion is read
+
+local learnCtxKey   = nil   -- cached "spec:loadout"; cleared on spec/talent change
+local learnPending  = nil   -- { from, prev, proc, t, slot2, slot2Pred, base2 } awaiting the next suggestion
+local learnPrevFrom = nil   -- the suggestion cast before the current one (second-order context)
+local learnPrevTo   = nil   -- the suggestion that followed learnPrevFrom
+local predictScratch = {}   -- reused per poll: chosen predicted spellIDs in order
+
+local function GetLearnCtxKey()
+    if learnCtxKey then return learnCtxKey end
+    local specID = 0
+    pcall(function()
+        local getSpec = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization) or GetSpecialization
+        local getInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or GetSpecializationInfo
+        local idx = getSpec and getSpec()
+        if idx and idx > 0 and getInfo then specID = getInfo(idx) or 0 end
+    end)
+    local configID = 0
+    if C_ClassTalents and C_ClassTalents.GetActiveConfigID then
+        local ok, id = pcall(C_ClassTalents.GetActiveConfigID)
+        if ok and id then configID = id end
+    end
+    local key = tostring(specID) .. ":" .. tostring(configID)
+    if specID ~= 0 then learnCtxKey = key end  -- don't cache before spec data has loaded
+    return key
+end
+
+local function GetLearnTable()
+    local key = GetLearnCtxKey()
+    local t = dbChar.learn[key]
+    if not t then
+        t = { t = {}, hit = 0, tot = 0, predHit = 0, predTot = 0, baseHit = 0, baseTot = 0 }
+        dbChar.learn[key] = t
+    end
+    return t
+end
+
+local function ProcFlag()
+    return next(activeOverlaySpells) and 1 or 0
+end
+
+local function LearnBump(trans, fromKey, toID)
+    local row = trans[fromKey]
+    if not row then row = { n = 0 }; trans[fromKey] = row end
+    row[toID] = (row[toID] or 0) + 1
+    row.n = row.n + 1
+    if row.n >= LEARN_DECAY_AT then
+        local n = 0
+        for k, v in pairs(row) do
+            if k ~= "n" then
+                v = math.floor(v / 2)
+                row[k] = (v > 0) and v or nil
+                n = n + (v > 0 and v or 0)
+            end
+        end
+        row.n = n
+    end
+end
+
+-- Returns the row to predict from for (prev, cur, proc), backing off to less
+-- specific context when the specific one has too few samples.
+local function LearnRow(trans, prev, cur, proc)
+    local row
+    if prev then
+        row = trans["2:" .. prev .. ":" .. cur .. ":" .. proc]
+        if row and row.n >= LEARN_MIN_SAMPLES then return row end
+    end
+    row = trans["1:" .. cur .. ":" .. proc]
+    if row and row.n >= LEARN_MIN_SAMPLES then return row end
+    row = trans["0:" .. cur]
+    if row and row.n >= LEARN_MIN_SAMPLES then return row end
+    return nil
+end
+
+-- Called when the player successfully casts a spell. Starts a pending
+-- transition if it was the spell being suggested. `slot2` is what slot 2 was
+-- showing (effective ID), `slot2Pred` whether that was a learned guess, and
+-- `base2` what the plain rotation-list order would have put there.
+local function LearnOnCast(castID, slot2, slot2Pred, base2)
+    if not db.learnNextSpell or not inCombat then return end
+    local cur = currentSuggestionID
+    if not cur or castID ~= cur then return end
+    learnPending = {
+        from  = cur,
+        prev  = (learnPrevTo == cur) and learnPrevFrom or nil,
+        proc  = ProcFlag(),
+        t     = GetTime(),
+        slot2 = slot2, slot2Pred = slot2Pred, base2 = base2,
+    }
+end
+
+-- Called every poll with the RA's current primary suggestion. Resolves a
+-- pending transition once the RA has had time to update after the cast.
+local function LearnTick(primaryID)
+    local p = learnPending
+    if not p or not primaryID then return end
+    if GetTime() - p.t < LEARN_SETTLE then return end
+    learnPending = nil
+    local lt = GetLearnTable()
+    local trans = lt.t
+    if p.prev then LearnBump(trans, "2:" .. p.prev .. ":" .. p.from .. ":" .. p.proc, primaryID) end
+    LearnBump(trans, "1:" .. p.from .. ":" .. p.proc, primaryID)
+    LearnBump(trans, "0:" .. p.from, primaryID)
+    if p.slot2 then
+        lt.tot = lt.tot + 1
+        if p.slot2 == primaryID then lt.hit = lt.hit + 1 end
+        if p.slot2Pred then
+            lt.predTot = lt.predTot + 1
+            if p.slot2 == primaryID then lt.predHit = lt.predHit + 1 end
+        end
+    end
+    if p.base2 then
+        lt.baseTot = lt.baseTot + 1
+        if p.base2 == primaryID then lt.baseHit = lt.baseHit + 1 end
+    end
+    learnPrevFrom, learnPrevTo = p.from, primaryID
+end
+
+local function LearnResetChain()
+    learnPending, learnPrevFrom, learnPrevTo = nil, nil, nil
+end
+
+-- Fills predictScratch with up to `want` predicted spellIDs (effective IDs),
+-- chaining each guess from the previous one. `allowed(id)` says whether an ID
+-- can be shown. Returns the number of predictions.
+local function PredictChain(primaryID, want, allowed)
+    wipe(predictScratch)
+    if not db.learnNextSpell or want <= 0 or not primaryID then return 0 end
+    local lt = dbChar.learn[GetLearnCtxKey()]
+    if not lt then return 0 end
+    local trans = lt.t
+    local proc = ProcFlag()
+    local prev = (learnPrevTo == primaryID) and learnPrevFrom or nil
+    local cur = primaryID
+    local count = 0
+    while count < want do
+        local row = LearnRow(trans, prev, cur, proc)
+        if not row then break end
+        local best, bestN = nil, 0
+        for id, c in pairs(row) do
+            if id ~= "n" and c > bestN and allowed(id) then
+                local dup = false
+                for j = 1, count do if predictScratch[j] == id then dup = true; break end end
+                if not dup then best, bestN = id, c end
+            end
+        end
+        if not best then break end
+        count = count + 1
+        predictScratch[count] = best
+        prev, cur = cur, best
+    end
+    return count
+end
+
 -- Returns up to n { spellID, realSlotID } entries representing the current
 -- rotation queue.  Slot 1 is always the active Rotation Assistant suggestion (GetNextCastSpell).
 -- Slots 2..n come from C_AssistedCombat.GetRotationSpells() (Midnight 12.0+).
 --
--- Two-pass fill: pass 1 adds spells with no real cooldown (duration ≤1.5s),
--- pass 2 fills remaining slots with on-CD spells (shown greyed out).
+-- Fill order: learned predictions first (when db.learnNextSpell is on and the
+-- spec has enough data), then the remaining off-cooldown spells in rotation-list
+-- order, then on-CD spells (shown greyed out).
+local candCache = {}   -- reused: every off-cooldown secondary candidate, in rotation-list order
+local candCount = 0
+local lastBase2 = nil  -- effective ID the plain rotation-list order would put in slot 2 (accuracy stats)
+
+local function PushQueue(sid, rslot, overrideID, onCD, predicted)
+    queueCount = queueCount + 1
+    local e = queueCache[queueCount]
+    e.spellID         = sid
+    e.realSlotID      = rslot
+    e.overrideSpellID = overrideID
+    e.onCooldown      = onCD
+    e.predicted       = predicted
+end
+
+-- Lookup for PredictChain: is `id` (an effective ID) showable right now?
+local predictPrimaryID = nil
+local function PredictAllowed(id)
+    if id == predictPrimaryID then return true end
+    for j = 1, candCount do
+        local c = candCache[j]
+        if (c.overrideSpellID or c.spellID) == id then return true end
+    end
+    return false
+end
+
 local function GetSuggestionQueue(n)
     -- Wipe entries from the previous call so stale spellIDs are never read.
     for i = 1, queueCount do
@@ -945,8 +1148,11 @@ local function GetSuggestionQueue(n)
         queueCache[i].realSlotID     = nil
         queueCache[i].onCooldown     = false
         queueCache[i].overrideSpellID = false
+        queueCache[i].predicted      = false
     end
     queueCount = 0
+    candCount = 0
+    lastBase2 = nil
 
     local primaryID, primarySlot = GetActiveSuggestion()
     queueCount = 1
@@ -963,9 +1169,8 @@ local function GetSuggestionQueue(n)
                 for i, sid in ipairs(rotSpells) do cachedRotSpells[i] = sid end
                 ApplyClassDefaultIgnores(rotSpells)
             end
-            -- Pass 1: off-cooldown spells fill slots first (high priority)
+            -- Pass 1: collect every off-cooldown candidate (high priority).
             for _, sid in ipairs(rotSpells) do
-                if queueCount >= n then break end
                 if not dbChar.ignoredSpells[sid] and IsPlayerSpell(sid) then
                     local rslot, effectiveID = resolveSecondary(sid)
                     -- Dedup against primaryID using the effective (cast) ID, not the base ID.
@@ -975,12 +1180,44 @@ local function GetSuggestionQueue(n)
                             DLog("OVERRIDE", string.format("secondary spellID %d → %d via slot %d", sid, effectiveID, rslot))
                             lastOverrideLogID[sid] = effectiveID
                         end
-                        queueCount = queueCount + 1
-                        queueCache[queueCount].spellID        = sid
-                        queueCache[queueCount].realSlotID     = rslot
-                        queueCache[queueCount].overrideSpellID = effectiveID ~= sid and effectiveID or false
-                        queueCache[queueCount].onCooldown     = false
+                        candCount = candCount + 1
+                        local c = candCache[candCount]
+                        if not c then c = {}; candCache[candCount] = c end
+                        c.spellID         = sid
+                        c.realSlotID      = rslot
+                        c.overrideSpellID = effectiveID ~= sid and effectiveID or false
+                        c.used            = false
                     end
+                end
+            end
+            if candCount > 0 then
+                lastBase2 = candCache[1].overrideSpellID or candCache[1].spellID
+            end
+            -- Learned predictions go first (db.learnNextSpell); the primary itself
+            -- may be predicted again (e.g. a builder pressed twice in a row).
+            predictPrimaryID = primaryID
+            local nPred = PredictChain(primaryID, n - 1, PredictAllowed)
+            for k = 1, nPred do
+                local id = predictScratch[k]
+                if id == primaryID then
+                    PushQueue(primaryID, primarySlot, false, false, true)
+                else
+                    for j = 1, candCount do
+                        local c = candCache[j]
+                        if not c.used and (c.overrideSpellID or c.spellID) == id then
+                            c.used = true
+                            PushQueue(c.spellID, c.realSlotID, c.overrideSpellID, false, true)
+                            break
+                        end
+                    end
+                end
+            end
+            -- Remaining off-cooldown candidates in rotation-list order.
+            for j = 1, candCount do
+                if queueCount >= n then break end
+                local c = candCache[j]
+                if not c.used then
+                    PushQueue(c.spellID, c.realSlotID, c.overrideSpellID, false, false)
                 end
             end
             -- Pass 2: on-cooldown spells fill any remaining slots (low priority, greyed out)
@@ -990,11 +1227,7 @@ local function GetSuggestionQueue(n)
                     if not dbChar.ignoredSpells[sid] and IsPlayerSpell(sid) then
                         local rslot, effectiveID = resolveSecondary(sid)
                         if effectiveID ~= primaryID and IsSpellOnCooldown(sid) and rslot and IsUsableAction(rslot) then
-                            queueCount = queueCount + 1
-                            queueCache[queueCount].spellID        = sid
-                            queueCache[queueCount].realSlotID     = rslot
-                            queueCache[queueCount].overrideSpellID = effectiveID ~= sid and effectiveID or false
-                            queueCache[queueCount].onCooldown     = true
+                            PushQueue(sid, rslot, effectiveID ~= sid and effectiveID or false, true, false)
                         end
                     end
                 end
@@ -1280,6 +1513,20 @@ local function ApplyIconTint(slot, i, entry)
     ApplyRangeTint(slot.iconTexture, entry.realSlotID, i > 1 and entry.onCooldown)
 end
 
+-- Learned guesses get a blue border so they read as predictions, not RA output.
+local function ApplyPredictBorder(slot, predicted)
+    if slot.hklPredicted == predicted then return end
+    slot.hklPredicted = predicted
+    if predicted then
+        slot.frame:SetBackdropBorderColor(0.25, 0.75, 1.0, 1.0)
+    else
+        slot.frame:SetBackdropBorderColor(0.5, 0.5, 0.5, 0.9)
+    end
+end
+
+-- What slot 2 is showing right now (effective ID), for accuracy stats.
+local shownSlot2, shownSlot2Pred = nil, false
+
 Refresh = function()
     if #slots == 0 then return end  -- BuildSlots not yet called
     if editMode then EditModeRender(); return end  -- edit mode: placeholder rendering, skip normal RA logic
@@ -1306,6 +1553,8 @@ Refresh = function()
 
     local queue   = GetSuggestionQueue(db.numSuggestions)
     local primary = queue[1]
+    shownSlot2, shownSlot2Pred = nil, false
+    LearnTick(primary and primary.spellID)
 
     if not primary or not primary.spellID then
         -- RA has no suggestion yet (pre-combat / RA idle) but a proc may still
@@ -1368,6 +1617,8 @@ Refresh = function()
                 end
                 slot.iconTexture:SetTexture(si.iconID)
                 ApplyIconTint(slot, i, entry)
+                ApplyPredictBorder(slot, i > 1 and entry.predicted or false)
+                if i == 2 then shownSlot2, shownSlot2Pred = iconID, entry.predicted or false end
                 slot.frame:Show()
                 if db.showKeybind and slot.keybindText then
                     -- Two-stage lookup: prefer realSlotID direct binding, fall back to
@@ -1590,6 +1841,9 @@ events:RegisterEvent("UPDATE_BONUS_ACTIONBAR")
 events:RegisterEvent("ACTIONBAR_PAGE_CHANGED")
 events:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
 events:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+-- Learned next-spell data is keyed by spec + talent loadout.
+events:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+events:RegisterEvent("TRAIT_CONFIG_UPDATED")
 
 events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
@@ -1662,6 +1916,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif event == "PLAYER_REGEN_ENABLED" then
         inCombat = false
         lastRawSuggID = nil
+        LearnResetChain()
         wipe(recentlyCastSpells)
         -- Refresh hides the display if it should no longer show (OnHide stops the poll);
         -- if it stays visible, the OnShow-driven poll keeps running so the range tint
@@ -1745,6 +2000,13 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             if baseCDms > 1500 then
                 recentlyCastSpells[arg3] = true
             end
+            LearnOnCast(arg3, shownSlot2, shownSlot2Pred, lastBase2)
+        end
+
+    elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "TRAIT_CONFIG_UPDATED" then
+        if event ~= "PLAYER_SPECIALIZATION_CHANGED" or arg1 == "player" then
+            learnCtxKey = nil
+            LearnResetChain()
         end
 
     elseif event == "CINEMATIC_START" or event == "PLAY_MOVIE" then
@@ -1821,6 +2083,9 @@ local function PrintHelp()
     print("  /hkl kb pin <spellID> <slot>  pin which slot drives the keybind label")
     print("  /hkl kb clear <spellID>    remove a keybind slot override")
     print("  /hkl kb list               list all keybind overrides")
+    print("  /hkl learn on|off          learn and show the most likely next spells in slots 2+")
+    print("  /hkl learn reset           forget learned data for this spec and loadout")
+    print("  /hkl stats                 show how often slot 2 guessed the next spell")
     print("  /hkl debug                 toggle debug output")
     print("  /hkl status                print current Rotation Assistant state")
 end
@@ -1924,6 +2189,41 @@ SlashCmdList["HEKILIGHT"] = function(msg)
         db.showOutOfRange = false
         Refresh()  -- re-render so the red tint clears from all slots immediately
         print("|cff88ccffHekiLight:|r " .. L["Out-of-range tint disabled."])
+
+    elseif msg == "learn on" then
+        db.learnNextSpell = true
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Next-spell learning enabled. Slots 2+ use your play once there is enough data."])
+
+    elseif msg == "learn off" then
+        db.learnNextSpell = false
+        LearnResetChain()
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Next-spell learning disabled."])
+
+    elseif msg == "learn reset" then
+        dbChar.learn[GetLearnCtxKey()] = nil
+        LearnResetChain()
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Learned next-spell data cleared for this spec and loadout."])
+
+    elseif msg == "stats" then
+        local lt = dbChar.learn[GetLearnCtxKey()]
+        local function pct(h, t) return t > 0 and string.format("%d%% (%d/%d)", math.floor(h * 100 / t + 0.5), h, t) or "—" end
+        print("|cff88ccffHekiLight|r " .. L["next-spell stats (this spec and loadout):"])
+        print("  " .. L["Learning:"] .. " " .. (db.learnNextSpell and L["on"] or L["off"]))
+        if not lt then
+            print("  " .. L["No data yet. Turn learning on and fight with the Rotation Assistant."])
+        else
+            local samples = 0
+            for k, row in pairs(lt.t) do
+                if k:sub(1, 2) == "0:" then samples = samples + row.n end
+            end
+            print("  " .. L["Recent samples:"] .. " " .. samples)
+            print("  " .. L["Slot 2 right:"] .. " " .. pct(lt.hit, lt.tot))
+            print("  " .. L["...when it was a learned guess:"] .. " " .. pct(lt.predHit, lt.predTot))
+            print("  " .. L["...plain rotation-list order:"] .. " " .. pct(lt.baseHit, lt.baseTot))
+        end
 
     elseif msg == "procglow on" then
         db.showProcGlow = true

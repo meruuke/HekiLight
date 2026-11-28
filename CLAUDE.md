@@ -75,14 +75,16 @@ Returns `spellID, realSlotID`:
 
 `resolveSecondary(sid)` wraps `GetRealSlot(sid)` and then reads `GetActionInfo(rslot)` (pcall-guarded) to resolve talent overrides — e.g. base Death and Decay resolves to Defile's spellID when talented. Returns `rslot, effectiveID`. Used by `GetSuggestionQueue` for all secondary slots so dedup and icon display are override-aware.
 
-`GetSuggestionQueue(n)` builds up to `n` entries using `GetActiveSuggestion()` for slot 1, then `C_AssistedCombat.GetRotationSpells()` for slots 2–n. Two-pass: off-cooldown spells fill first, then on-CD spells (displayed greyed out). Both passes guard with `rslot and IsUsableAction(rslot)` to exclude form-restricted spells (e.g. Cat Form spells when not in Cat Form). A session-level copy of the queue is kept in `cachedRotSpells` for the Ignored Spells dropdown.
+`GetSuggestionQueue(n)` builds up to `n` entries using `GetActiveSuggestion()` for slot 1, then `C_AssistedCombat.GetRotationSpells()` for slots 2–n. Fill order: learned predictions (`PredictChain`, only when `db.learnNextSpell`), then the remaining off-cooldown spells in rotation-list order, then on-CD spells (displayed greyed out).
+
+**Learned next-spell prediction** (section "Learned Next-Spell Prediction"): `LearnOnCast` (from `UNIT_SPELLCAST_SUCCEEDED`) starts a pending transition only when the player casts the spell currently suggested; `LearnTick` (every `Refresh`) records the RA's next suggestion `LEARN_SETTLE` s later. Counts live in `dbChar.learn["specID:configID"].t[fromKey]` with three backoff levels (`2:prev:cur:proc`, `1:cur:proc`, `0:cur`), need `LEARN_MIN_SAMPLES` before use, and halve at `LEARN_DECAY_AT`. Predicted entries carry `entry.predicted` and get a blue border (`ApplyPredictBorder`). The chain resets on combat end and spec/loadout change. Both passes guard with `rslot and IsUsableAction(rslot)` to exclude form-restricted spells (e.g. Cat Form spells when not in Cat Form). A session-level copy of the queue is kept in `cachedRotSpells` for the Ignored Spells dropdown.
 
 ## SavedVariables pattern
 
 - `DEFAULTS` — single source of truth for all settings
 - `InitDB()` — fills `HekiLightDB` with missing keys only (never overwrites existing)
 - `db` — module-level local pointing to `HekiLightDB` after `ADDON_LOADED`
-- `dbChar` — points to `HekiLightDBChar` (per-character: `ignoredSpells`, `classDefaultsApplied`, `keybindOverrides`)
+- `dbChar` — points to `HekiLightDBChar` (per-character: `ignoredSpells`, `classDefaultsApplied`, `keybindOverrides`, `learn`)
 - `HekiLightDB.sessionLog` — ring buffer (max 500 entries) of `DLog()` events; survives until next `/reload`; previous session saved to `lastSessionLog`
 
 ## Key conventions
@@ -132,6 +134,9 @@ Returns `spellID, realSlotID`:
 | `kb list` | Print all current keybind overrides |
 | `edit` | Toggle Edit Mode (drag to reposition both frames) |
 | `status` | Print detection mode, current suggestion, display state |
+| `learn on` / `off` | Toggle learned next-spell ordering for slots 2+ (`db.learnNextSpell`) |
+| `learn reset` | Clear learned data for the current spec:loadout |
+| `stats` | Slot-2 accuracy: overall, learned guesses, plain rotation-list order |
 | `debug` | Toggle verbose `Log()` output to chat |
 | `log [N]` | Print last N (default 30) `DLog` events from session log |
 | `reset` | Reset all settings to `DEFAULTS` |
