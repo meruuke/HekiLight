@@ -296,13 +296,23 @@ end
 
 -- Ranks a non-RA slot for the current stance: 1 = on the main-bar page that is
 -- showing right now, 2 = on a MultiBar (always visible), 3 = any other mapped
--- slot (e.g. caster page while in cat form), 4 = unmapped.
+-- slot (e.g. caster page while in cat form), 4 = unmapped. Ranks 3–4 are still
+-- used for range checks via PickBestSlot, but never as a keybind source.
 local function SlotRank(slot, activeBase)
     local bindCmd = SLOT_BINDINGS[slot]
     if not bindCmd then return 4 end
     if slot >= activeBase and slot < activeBase + NUM_MAIN_BUTTONS then return 1 end
     if bindCmd:find("^MULTIACTIONBAR") then return 2 end
     return 3
+end
+
+-- True when the slot is on a bar the player can press right now: the main-bar
+-- page for the current stance, or a MultiBar. Keybinds are only shown for
+-- these; a spell that only sits on another stance's page (e.g. Moonkin Form
+-- suggested while in Cat Form with no copy on the cat bar) shows no keybind
+-- instead of a key that would press something else in this stance.
+local function IsSlotOnVisibleBar(slot)
+    return SlotRank(slot, GetActiveMainBarBase()) <= 2
 end
 
 -- Picks the best regular (non Rotation Assistant) slot for a spell given the
@@ -366,9 +376,10 @@ local function GetSpellKeybind(spellID)
     local actionSlots = C_ActionBar.FindSpellActionButtons(spellID)
     if actionSlots then
         -- Try slots best-first for this stance; fall through to the next if a
-        -- slot has no key bound.
+        -- slot has no key bound. Only the current stance's page (1) and the
+        -- MultiBars (2) count: never borrow a key from another stance's page.
         local activeBase = GetActiveMainBarBase()
-        for rank = 1, 3 do
+        for rank = 1, 2 do
             for _, slot in ipairs(actionSlots) do
                 if not C_ActionBar.IsAssistedCombatAction(slot) and SlotRank(slot, activeBase) == rank then
                     local key = GetSlotKeybind(slot)
@@ -1375,7 +1386,7 @@ Refresh = function()
                     -- GetSlotKeybind(...) or GetSpellKeybind(...)` form silently skips the
                     -- fallback when GetSlotKeybind returns "" because "" is truthy in Lua.
                     local kb = ""
-                    if entry.realSlotID then
+                    if entry.realSlotID and IsSlotOnVisibleBar(entry.realSlotID) then
                         kb = GetSlotKeybind(entry.realSlotID)
                         if kb ~= "" then
                             GetStanceCache()[entry.spellID] = kb  -- keep this stance's cache warm for post-shapeshift transient
