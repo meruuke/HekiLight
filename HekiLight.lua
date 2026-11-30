@@ -651,6 +651,23 @@ end
 local minimapBtn
 local settingsCategory
 local libDBIconRef  -- set when LibDBIcon registration succeeds; nil means manual button is active
+local pendingOpenSettings = false  -- set when a settings open was requested during combat
+
+-- Settings.OpenToCategory calls the protected OpenSettingsPanel(), which is
+-- blocked during combat lockdown (ADDON_ACTION_BLOCKED). Defer the open until
+-- PLAYER_REGEN_ENABLED instead of calling it in combat.
+local function OpenSettings()
+    if not settingsCategory then return end
+    if InCombatLockdown() then
+        if not pendingOpenSettings then
+            pendingOpenSettings = true
+            print("|cff88ccffHekiLight:|r " .. L["SETTINGS_AFTER_COMBAT"])
+        end
+        return
+    end
+    pendingOpenSettings = false
+    Settings.OpenToCategory(settingsCategory:GetID())
+end
 
 local function UpdateMinimapPos()
     local angle = math.rad(db.minimapAngle or 225)
@@ -682,9 +699,7 @@ local function BuildMinimapButton()
                 type  = "launcher",
                 icon  = "Interface\\AddOns\\HekiLight\\assets\\icon",
                 OnClick = function(_, btn)
-                    if btn == "LeftButton" and settingsCategory then
-                        Settings.OpenToCategory(settingsCategory:GetID())
-                    end
+                    if btn == "LeftButton" then OpenSettings() end
                 end,
                 OnTooltipShow = function(tip)
                     tip:AddLine("|cff88ccffHekiLight|r")
@@ -758,11 +773,7 @@ local function BuildMinimapButton()
     end)
     minimapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    minimapBtn:SetScript("OnClick", function()
-        if settingsCategory then
-            Settings.OpenToCategory(settingsCategory:GetID())
-        end
-    end)
+    minimapBtn:SetScript("OnClick", function() OpenSettings() end)
 
     UpdateMinimapPos()
     if not db.minimapShow then minimapBtn:Hide() end
@@ -1678,6 +1689,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         -- if it stays visible, the OnShow-driven poll keeps running so the range tint
         -- continues to track movement out of combat.
         Refresh()
+        -- A settings open requested in combat (minimap click) runs now that lockdown is over.
+        if pendingOpenSettings then OpenSettings() end
         Log("Left combat")
 
     elseif event == "ACTIONBAR_UPDATE_STATE" then
