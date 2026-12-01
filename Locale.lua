@@ -27,6 +27,7 @@ L["EDIT_MODE_ON"]         = "|cffffcc00✦ Edit Mode|r ON"
 L["EDIT_MODE_OFF"]        = "|cffffcc00✦ Edit Mode|r OFF — positions saved."
 L["DEBUG_ON_FMT"]         = "Debug output ON."
 L["DEBUG_OFF_FMT"]        = "Debug output OFF."
+L["SETTINGS_AFTER_COMBAT"] = "Settings can't open in combat. They will open when combat ends."
 
 -- ── ptBR ─────────────────────────────────────────────────────────────────────
 
@@ -147,6 +148,7 @@ if GetLocale() == "ptBR" then
 
     -- Minimap tooltip
     L["Click to open settings"] = "Clique para abrir as configurações"
+    L["SETTINGS_AFTER_COMBAT"] = "As configurações não abrem em combate. Elas serão abertas quando o combate terminar."
     L["Drag to reposition"]     = "Arraste para reposicionar"
 
     -- Edit mode (non-identity keys)
