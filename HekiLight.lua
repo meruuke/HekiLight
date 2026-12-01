@@ -180,11 +180,14 @@ local function ApplyPosition()
     display:SetPoint("CENTER", UIParent, "CENTER", db.x, db.y)
 end
 
--- slot ID → binding command, built dynamically from actual button frames.
+-- slot ID → binding command. Built statically for every main-bar page (including
+-- the stance / form / skyriding pages 7–11) and then overridden by the MultiBar
+-- frames, so the map is correct no matter which bar is showing when it's built.
 local SLOT_BINDINGS  = {}
--- spellID → last successful keybind string; survives the transient window at
--- the start of combat / target selection when FindSpellActionButtons may not
--- yet return the regular (non-RA) slot.
+-- stanceKey → { spellID → last successful keybind string }. One cache per stance
+-- (normal, cat, bear, moonkin, skyriding, ...) so a key learned in one form is
+-- never shown in another, and survives the transient window right after a
+-- shapeshift / dismount when FindSpellActionButtons may not yet return the slot.
 local keybindCache         = {}
 -- C_Timer.NewTimer handle for the post-shapeshift deferred Refresh(); cancelled
 -- if combat starts before it fires (poll loop takes over that path).
@@ -193,39 +196,41 @@ local keybindRefreshTimer  = nil
 -- ring buffer at the poll rate (20×/s) when the result doesn't change.
 local lastKeybindLog       = {}
 
--- Called at PLAYER_LOGIN (frames are fully initialised by then).
--- Queries each Blizzard action button frame for its current action slot so
--- we never have to hard-code slot ranges that differ between game versions.
+-- Main bar layout: 12 buttons per page. Pages 1–6 are the paged main bar,
+-- pages 7–10 are the class bonus bars (bonus offset 1–4: druid cat / prowl /
+-- bear / moonkin, rogue stealth, ...) and page 11 is the skyriding bar
+-- (bonus offset 5). All of them are driven by the ACTIONBUTTON1–12 bindings.
+local MAIN_BAR_PAGES = 11
+local NUM_MAIN_BUTTONS = 12
+
+-- Called at PLAYER_ENTERING_WORLD, combat start, slot/binding changes and bar swaps.
 local function RebuildSlotBindings()
     wipe(SLOT_BINDINGS)
 
-    -- Main bar: ActionButton1-12 (current page, slots 1-12 on page 1)
-    for i = 1, 12 do
-        local btn = _G["ActionButton" .. i]
-        local slot = btn and (btn.action or (btn.GetAction and btn:GetAction()))
-        SLOT_BINDINGS[slot or i] = "ACTIONBUTTON" .. i
-    end
-
-    -- Map all main bar pages (2–8) so spells on any page show their keybind.
-    -- Page N slot i uses the same ACTIONBUTTON{i} binding command as page 1.
-    for page = 2, 8 do
-        for i = 1, 12 do
-            local pageSlot = (page - 1) * 12 + i
-            if not SLOT_BINDINGS[pageSlot] then
-                SLOT_BINDINGS[pageSlot] = "ACTIONBUTTON" .. i
-            end
+    -- Every main-bar page, stance page and the skyriding page: slot
+    -- (page-1)*12+i is pressed with ACTIONBUTTON{i}. This must NOT depend on
+    -- ActionButton1.action, which points at the skyriding / form page while
+    -- mounted or shapeshifted (that was the "no keybinds after mounting into
+    -- combat" bug: page-1 slots were left unmapped).
+    for page = 1, MAIN_BAR_PAGES do
+        for i = 1, NUM_MAIN_BUTTONS do
+            SLOT_BINDINGS[(page - 1) * NUM_MAIN_BUTTONS + i] = "ACTIONBUTTON" .. i
         end
     end
 
-    -- Extra bars: MultiBar* frames have fixed (non-paged) slot IDs
+    -- Extra bars: MultiBar* frames have fixed (non-paged) slot IDs and win over
+    -- the main-bar pages they overlap (slots 25–72), plus bars 6–8 (145+).
     local multiBarDefs = {
         { frameBase = "MultiBarBottomLeft",  bindBase = "MULTIACTIONBAR1BUTTON" },
         { frameBase = "MultiBarBottomRight", bindBase = "MULTIACTIONBAR2BUTTON" },
         { frameBase = "MultiBarRight",       bindBase = "MULTIACTIONBAR3BUTTON" },
         { frameBase = "MultiBarLeft",        bindBase = "MULTIACTIONBAR4BUTTON" },
+        { frameBase = "MultiBar5",           bindBase = "MULTIACTIONBAR5BUTTON" },
+        { frameBase = "MultiBar6",           bindBase = "MULTIACTIONBAR6BUTTON" },
+        { frameBase = "MultiBar7",           bindBase = "MULTIACTIONBAR7BUTTON" },
     }
     for _, def in ipairs(multiBarDefs) do
-        for i = 1, 12 do
+        for i = 1, NUM_MAIN_BUTTONS do
             local btn = _G[def.frameBase .. "Button" .. i]
             if btn then
                 local slot = btn.action or (btn.GetAction and btn:GetAction())
@@ -236,6 +241,98 @@ local function RebuildSlotBindings()
             end
         end
     end
+end
+
+-- ── Stance awareness ─────────────────────────────────────────────────────────
+-- First slot of the main-bar page currently shown on ActionButton1–12
+-- (1 normally, 73 cat form, 109 moonkin, 121 skyriding, ...).
+local function GetActiveMainBarBase()
+    local btn = _G.ActionButton1
+    local action = btn and (btn.action or (btn.GetAction and btn:GetAction()))
+    if type(action) == "number" and action > 0 then
+        return math.floor((action - 1) / NUM_MAIN_BUTTONS) * NUM_MAIN_BUTTONS + 1
+    end
+    local page = (GetActionBarPage and GetActionBarPage()) or 1
+    local bonus = (GetBonusBarOffset and GetBonusBarOffset()) or 0
+    if bonus > 0 and page == 1 then page = 6 + bonus end
+    return (page - 1) * NUM_MAIN_BUTTONS + 1
+end
+
+-- Short identifier for the current bar state, used as the keybind-cache key.
+local lastStanceKey
+local function GetStanceKey()
+    local key
+    if HasOverrideActionBar and HasOverrideActionBar() then
+        key = "override"
+    elseif HasVehicleActionBar and HasVehicleActionBar() then
+        key = "vehicle"
+    else
+        local bonus = (GetBonusBarOffset and GetBonusBarOffset()) or 0
+        if bonus == 5 then
+            key = "skyriding"
+        elseif bonus > 0 then
+            key = "bonus" .. bonus .. ":form" .. ((GetShapeshiftForm and GetShapeshiftForm()) or 0)
+        else
+            key = "page" .. ((GetActionBarPage and GetActionBarPage()) or 1)
+        end
+    end
+    if key ~= lastStanceKey then
+        DLog("STANCE", string.format("%s → %s (main bar base slot %d)",
+            tostring(lastStanceKey), key, GetActiveMainBarBase()))
+        lastStanceKey = key
+    end
+    return key
+end
+
+local function GetStanceCache()
+    local key = GetStanceKey()
+    local cache = keybindCache[key]
+    if not cache then
+        cache = {}
+        keybindCache[key] = cache
+    end
+    return cache
+end
+
+-- Ranks a non-RA slot for the current stance: 1 = on the main-bar page that is
+-- showing right now, 2 = on a MultiBar (always visible), 3 = any other mapped
+-- slot (e.g. caster page while in cat form), 4 = unmapped. Ranks 3–4 are still
+-- used for range checks via PickBestSlot, but never as a keybind source.
+local function SlotRank(slot, activeBase)
+    local bindCmd = SLOT_BINDINGS[slot]
+    if not bindCmd then return 4 end
+    if slot >= activeBase and slot < activeBase + NUM_MAIN_BUTTONS then return 1 end
+    if bindCmd:find("^MULTIACTIONBAR") then return 2 end
+    return 3
+end
+
+-- True when the slot is on a bar the player can press right now: the main-bar
+-- page for the current stance, or a MultiBar. Keybinds are only shown for
+-- these; a spell that only sits on another stance's page (e.g. Moonkin Form
+-- suggested while in Cat Form with no copy on the cat bar) shows no keybind
+-- instead of a key that would press something else in this stance.
+local function IsSlotOnVisibleBar(slot)
+    return SlotRank(slot, GetActiveMainBarBase()) <= 2
+end
+
+-- Picks the best regular (non Rotation Assistant) slot for a spell given the
+-- current stance. FindSpellActionButtons returns slots in ascending order, so
+-- without this a spell on both the caster bar (slot 1) and the cat bar (slot 75)
+-- would always resolve to the caster bar's key.
+local function PickBestSlot(slotList)
+    if not slotList then return nil end
+    local activeBase = GetActiveMainBarBase()
+    local best, bestRank
+    for _, slot in ipairs(slotList) do
+        if not C_ActionBar.IsAssistedCombatAction(slot) then
+            local rank = SlotRank(slot, activeBase)
+            if not bestRank or rank < bestRank then
+                best, bestRank = slot, rank
+                if rank == 1 then break end
+            end
+        end
+    end
+    return best
 end
 
 --- Shorten modifier prefixes for display.
@@ -254,16 +351,15 @@ local function GetSlotKeybind(slotID)
     return FormatKey(key)
 end
 
---- Return a short keybind string for a spell, by finding the spell's real
---- action bar slot(s) and looking up the binding. Since we now always have
---- the spellID from GetActiveSuggestion(), we no longer need to extract it
---- from the Rotation Assistant slot first, and the texture-fallback scan is gone.
+--- Return a short keybind string for a spell, by finding the spell's best
+--- action bar slot for the current stance and looking up the binding.
 local function GetSpellKeybind(spellID)
+    local cache = GetStanceCache()
     local overrideSlot = dbChar.keybindOverrides and dbChar.keybindOverrides[spellID]
     if overrideSlot then
         local key = GetSlotKeybind(overrideSlot)
         if key ~= "" then
-            keybindCache[spellID] = key
+            cache[spellID] = key
             local logEntry = key .. ":override:" .. overrideSlot
             if lastKeybindLog[spellID] ~= logEntry then
                 lastKeybindLog[spellID] = logEntry
@@ -279,38 +375,45 @@ local function GetSpellKeybind(spellID)
     end
     local actionSlots = C_ActionBar.FindSpellActionButtons(spellID)
     if actionSlots then
-        for _, slot in ipairs(actionSlots) do
-            if not C_ActionBar.IsAssistedCombatAction(slot) then
-                local key = GetSlotKeybind(slot)
-                if key ~= "" then
-                    keybindCache[spellID] = key  -- remember for transient-miss recovery
-                    Log("GetSpellKeybind:", spellID, "→", key, "(slot", slot, ")")
-                    local logEntry = key .. ":slot"
-                    if lastKeybindLog[spellID] ~= logEntry then
-                        lastKeybindLog[spellID] = logEntry
-                        DLog("KEYBIND", string.format("spellID=%d key=%s source=slot", spellID, key))
+        -- Try slots best-first for this stance; fall through to the next if a
+        -- slot has no key bound. Only the current stance's page (1) and the
+        -- MultiBars (2) count: never borrow a key from another stance's page.
+        local activeBase = GetActiveMainBarBase()
+        for rank = 1, 2 do
+            for _, slot in ipairs(actionSlots) do
+                if not C_ActionBar.IsAssistedCombatAction(slot) and SlotRank(slot, activeBase) == rank then
+                    local key = GetSlotKeybind(slot)
+                    if key ~= "" then
+                        cache[spellID] = key  -- remember for transient-miss recovery
+                        Log("GetSpellKeybind:", spellID, "→", key, "(slot", slot, ")")
+                        local logEntry = key .. ":slot:" .. slot
+                        if lastKeybindLog[spellID] ~= logEntry then
+                            lastKeybindLog[spellID] = logEntry
+                            DLog("KEYBIND", string.format("spellID=%d key=%s source=slot slot=%d stance=%s",
+                                spellID, key, slot, tostring(lastStanceKey)))
+                        end
+                        return key
                     end
-                    return key
                 end
             end
         end
     end
     -- FindSpellActionButtons may transiently return nil or only RA slots at the
-    -- start of combat / target selection.  Return the last known good value so
-    -- the keybind text is visible immediately instead of after ACTIONBAR_SLOT_CHANGED.
-    local cached = keybindCache[spellID]
+    -- start of combat / right after a shapeshift. Return the last known good
+    -- value for this stance so the keybind text stays visible.
+    local cached = cache[spellID]
     if cached then
         Log("GetSpellKeybind:", spellID, "→", "cache:" .. cached)
         local logEntry = cached .. ":cache"
         if lastKeybindLog[spellID] ~= logEntry then
             lastKeybindLog[spellID] = logEntry
-            DLog("KEYBIND", string.format("spellID=%d key=%s source=cache", spellID, cached))
+            DLog("KEYBIND", string.format("spellID=%d key=%s source=cache stance=%s", spellID, cached, tostring(lastStanceKey)))
         end
     else
         Log("GetSpellKeybind:", spellID, "→ no keybind found")
         if lastKeybindLog[spellID] ~= ":miss" then
             lastKeybindLog[spellID] = ":miss"
-            DLog("KEYBIND", string.format("spellID=%d source=miss", spellID))
+            DLog("KEYBIND", string.format("spellID=%d source=miss stance=%s", spellID, tostring(lastStanceKey)))
         end
     end
     return cached or ""
@@ -548,6 +651,23 @@ end
 local minimapBtn
 local settingsCategory
 local libDBIconRef  -- set when LibDBIcon registration succeeds; nil means manual button is active
+local pendingOpenSettings = false  -- set when a settings open was requested during combat
+
+-- Settings.OpenToCategory calls the protected OpenSettingsPanel(), which is
+-- blocked during combat lockdown (ADDON_ACTION_BLOCKED). Defer the open until
+-- PLAYER_REGEN_ENABLED instead of calling it in combat.
+local function OpenSettings()
+    if not settingsCategory then return end
+    if InCombatLockdown() then
+        if not pendingOpenSettings then
+            pendingOpenSettings = true
+            print("|cff88ccffHekiLight:|r " .. L["SETTINGS_AFTER_COMBAT"])
+        end
+        return
+    end
+    pendingOpenSettings = false
+    Settings.OpenToCategory(settingsCategory:GetID())
+end
 
 local function UpdateMinimapPos()
     local angle = math.rad(db.minimapAngle or 225)
@@ -579,9 +699,7 @@ local function BuildMinimapButton()
                 type  = "launcher",
                 icon  = "Interface\\AddOns\\HekiLight\\assets\\icon",
                 OnClick = function(_, btn)
-                    if btn == "LeftButton" and settingsCategory then
-                        Settings.OpenToCategory(settingsCategory:GetID())
-                    end
+                    if btn == "LeftButton" then OpenSettings() end
                 end,
                 OnTooltipShow = function(tip)
                     tip:AddLine("|cff88ccffHekiLight|r")
@@ -655,11 +773,7 @@ local function BuildMinimapButton()
     end)
     minimapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    minimapBtn:SetScript("OnClick", function()
-        if settingsCategory then
-            Settings.OpenToCategory(settingsCategory:GetID())
-        end
-    end)
+    minimapBtn:SetScript("OnClick", function() OpenSettings() end)
 
     UpdateMinimapPos()
     if not db.minimapShow then minimapBtn:Hide() end
@@ -795,16 +909,8 @@ local function GetActiveSuggestion()
 
     -- Find a regular action bar slot for this spell so we can do
     -- range checks and keybind lookups against the player's actual bars.
-    local realSlotID
-    local actionSlots = C_ActionBar.FindSpellActionButtons(spellID)
-    if actionSlots then
-        for _, slot in ipairs(actionSlots) do
-            if not C_ActionBar.IsAssistedCombatAction(slot) then
-                realSlotID = slot
-                break
-            end
-        end
-    end
+    -- Prefers the slot on the bar that is showing for the current stance.
+    local realSlotID = PickBestSlot(C_ActionBar.FindSpellActionButtons(spellID))
 
     -- RA returns the base spellID even when a talent replaces it (e.g. Death and Decay → Defile).
     -- GetActionInfo on the real bar slot returns the overriding spell, giving us the correct icon.
@@ -823,18 +929,10 @@ local function GetActiveSuggestion()
     return spellID, realSlotID
 end
 
--- Returns the first regular action bar slot for a spellID.
+-- Returns the best regular action bar slot for a spellID in the current stance.
 -- Used for range checks and keybind lookups on secondary rotation spells.
 GetRealSlot = function(spellID)
-    local slotList = C_ActionBar.FindSpellActionButtons(spellID)
-    if slotList then
-        for _, slot in ipairs(slotList) do
-            if not C_ActionBar.IsAssistedCombatAction(slot) then
-                return slot
-            end
-        end
-    end
-    return nil
+    return PickBestSlot(C_ActionBar.FindSpellActionButtons(spellID))
 end
 
 -- Returns realSlotID and effectiveSpellID for a secondary rotation spell.
@@ -1299,10 +1397,10 @@ Refresh = function()
                     -- GetSlotKeybind(...) or GetSpellKeybind(...)` form silently skips the
                     -- fallback when GetSlotKeybind returns "" because "" is truthy in Lua.
                     local kb = ""
-                    if entry.realSlotID then
+                    if entry.realSlotID and IsSlotOnVisibleBar(entry.realSlotID) then
                         kb = GetSlotKeybind(entry.realSlotID)
                         if kb ~= "" then
-                            keybindCache[entry.spellID] = kb  -- keep cache warm for post-shapeshift transient
+                            GetStanceCache()[entry.spellID] = kb  -- keep this stance's cache warm for post-shapeshift transient
                             local logEntry = kb .. ":realslot"
                             if lastKeybindLog[entry.spellID] ~= logEntry then
                                 lastKeybindLog[entry.spellID] = logEntry
@@ -1508,6 +1606,12 @@ events:RegisterEvent("CINEMATIC_STOP")
 events:RegisterEvent("PLAY_MOVIE")
 events:RegisterEvent("STOP_MOVIE")
 events:RegisterEvent("PLAYER_TARGET_CHANGED")
+-- Bar swaps: skyriding mount/dismount, druid forms, stealth, paging, override bars.
+-- These don't fire ACTIONBAR_SLOT_CHANGED, and can happen mid-combat.
+events:RegisterEvent("UPDATE_BONUS_ACTIONBAR")
+events:RegisterEvent("ACTIONBAR_PAGE_CHANGED")
+events:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
+events:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
 
 events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
@@ -1568,7 +1672,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         inCombat = true
         if keybindRefreshTimer then keybindRefreshTimer:Cancel(); keybindRefreshTimer = nil end
         RebuildSlotBindings()  -- ensure SLOT_BINDINGS is current before first poll
-        wipe(keybindCache); wipe(lastKeybindLog)  -- clear stale cache; fresh fight, fresh lookup
+        -- keybindCache is per stance and kept across fights so a lookup that misses
+        -- right after mounting / shapeshifting still has a good key; only the
+        -- DLog change-detect is reset. UPDATE_BINDINGS clears the cache.
+        wipe(lastKeybindLog)
         -- Poll only when rotation assistance is active (Rotation Assistant button or Assisted Highlight).
         -- ACTIONBAR_SLOT_CHANGED will start the loop if the feature is enabled mid-combat.
         if IsAssistActive() then StartPollLoop() end
@@ -1582,17 +1689,37 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         -- if it stays visible, the OnShow-driven poll keeps running so the range tint
         -- continues to track movement out of combat.
         Refresh()
+        -- A settings open requested in combat (minimap click) runs now that lockdown is over.
+        if pendingOpenSettings then OpenSettings() end
         Log("Left combat")
 
     elseif event == "ACTIONBAR_UPDATE_STATE" then
         -- State changes (button highlights) don't affect slot assignments; just re-render.
         Refresh()
 
+    elseif event == "UPDATE_BONUS_ACTIONBAR" or event == "ACTIONBAR_PAGE_CHANGED" or
+           event == "UPDATE_OVERRIDE_ACTIONBAR" or event == "UPDATE_SHAPESHIFT_FORM" then
+        -- The visible main bar swapped (mount/dismount, shapeshift, page). Safe in
+        -- combat: only reads button slots and bindings. Defer one frame so
+        -- Blizzard's ActionButtons have updated .action before we read it.
+        -- UPDATE_SHAPESHIFT_FORM can fire often; only act when the stance changed.
+        local before = lastStanceKey
+        if event ~= "UPDATE_SHAPESHIFT_FORM" or GetStanceKey() ~= before then
+            C_Timer.After(0, function()
+                RebuildSlotBindings()
+                GetStanceKey()
+                Refresh()
+            end)
+        end
+
     elseif event == "ACTIONBAR_SLOT_CHANGED" or
            event == "UPDATE_BINDINGS" then
         -- Slot content or keybinding actually changed — rebuild the map then re-render.
         RebuildSlotBindings()
-        wipe(lastKeybindLog)  -- reset DLog change-detect; keep keybindCache as transient-miss fallback
+        wipe(lastKeybindLog)  -- reset DLog change-detect
+        -- A rebind makes every cached key wrong; slot moves keep the per-stance
+        -- cache as a transient-miss fallback (overwritten on the next good lookup).
+        if event == "UPDATE_BINDINGS" then wipe(keybindCache) end
         Refresh()
         -- If assist feature was just enabled mid-combat, start polling now.
         if inCombat and IsAssistActive() then StartPollLoop() end
