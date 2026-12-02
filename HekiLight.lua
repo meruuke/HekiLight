@@ -51,6 +51,8 @@ local DEFAULTS = {
     showKeybind    = true,
     showOutOfRange = true,
     showProcGlow   = true,    -- pulse border gold when the suggested spell has an active proc glow
+    showCooldownSwipe = true, -- action-bar style cooldown spiral (GCD + spell CD) on every icon
+    greyOnCooldown    = true, -- desaturate an icon while its cooldown (GCD included) runs
     pollRate       = 0.05,   -- how often (seconds) to refresh while in combat
     minimapAngle   = 225,    -- degrees around minimap (0=right, 90=top, 180=left, 270=bottom)
     minimapShow    = true,
@@ -519,6 +521,36 @@ local function ApplyKeybindAnchor()
     end
 end
 
+-- Follow Blizzard's "Show Numbers for Cooldowns" option (Options → Action Bars),
+-- the same CVar the action bars use for their countdown text.
+local function CountdownNumbersEnabled()
+    local ok, on = pcall(GetCVarBool, "countdownForCooldowns")
+    return ok and on or false
+end
+
+-- Cooldown spiral for an icon frame — same look as an action-bar cooldown: dark
+-- radial swipe, no edge line, no end-of-cooldown bling; countdown numbers only
+-- when the game option is on (re-applied on CVAR_UPDATE). Driven by
+-- UpdateCooldownSwipe() (ADR-15). The given font strings are re-parented to a
+-- holder one level above the swipe, since a child Cooldown frame would otherwise
+-- draw over its parent's OVERLAY text (keybind / edit labels).
+local function AddCooldownSwipe(frame, ...)
+    local cd = CreateFrame("Cooldown", nil, frame, "CooldownFrameTemplate")
+    cd:SetAllPoints(frame)
+    cd:SetFrameLevel(frame:GetFrameLevel() + 1)
+    cd:SetDrawEdge(false)
+    cd:SetDrawBling(false)
+    cd:SetHideCountdownNumbers(not CountdownNumbersEnabled())
+    local textLayer = CreateFrame("Frame", nil, frame)
+    textLayer:SetAllPoints(frame)
+    textLayer:SetFrameLevel(cd:GetFrameLevel() + 1)
+    for n = 1, select("#", ...) do
+        local fs = select(n, ...)
+        if fs then fs:SetParent(textLayer) end
+    end
+    return cd, textLayer
+end
+
 local function BuildSlots()
     display:SetScale(db.scale)
     display:SetFrameStrata("HIGH")
@@ -582,6 +614,8 @@ local function BuildSlots()
         slot.editLabel:SetTextColor(1, 1, 0.3, 0.9)
         slot.editLabel:Hide()
 
+        slot.cooldown, slot.textLayer = AddCooldownSwipe(slot.frame, slot.keybindText, slot.editLabel)
+
         slot.frame:Hide()
         slots[i] = slot
     end
@@ -620,6 +654,8 @@ local function BuildSlots()
     procAlertFrame.lockLabel:SetFont("Fonts\\ARIALN.TTF", 9, "OUTLINE")
     procAlertFrame.lockLabel:SetPoint("CENTER", procAlertFrame, "CENTER", 0, -8)
     procAlertFrame.lockLabel:Hide()
+    procAlertFrame.cooldown, procAlertFrame.textLayer = AddCooldownSwipe(procAlertFrame,
+        procAlertFrame.keybindText, procAlertFrame.editLabel, procAlertFrame.lockLabel)
 
     -- Independent drag support for the proc-alert slot.
     -- Only active when procAlertLocked = false AND the main display is unlocked.
@@ -1096,6 +1132,8 @@ local function EnsureNativeAlert(frame)
 
     overlay.hklKind = kind
     frame.hklAlert  = overlay
+    -- Sit above the icon's cooldown swipe and keybind layer.
+    overlay:SetFrameLevel(frame:GetFrameLevel() + 3)
     -- The flipbook template's start anim leaves its texture on the last frame; hide it
     -- when it finishes so only the looping wisps remain.
     if kind == "flipbook" and overlay.ProcStartAnim and overlay.ProcStartFlipbook then
@@ -1201,6 +1239,78 @@ local function StartAlertGlowPulse()
     ShowGlow(procAlertFrame)
 end
 
+-- ── Cooldown spiral (every shown icon) ──────────────────────────────────────
+-- Each icon shows its spell's own cooldown, which already includes the GCD
+-- (ignoreGCD defaults to false), so it spins on every GCD and through real
+-- cooldowns — exactly what an action button shows.
+--
+-- In combat C_Spell.GetSpellCooldown returns *secret* startTime/duration, so the
+-- old attempt (`if startTime > 0`) threw inside its pcall and always hid the
+-- swipe. We never read or compare the numbers: the DurationObject from
+-- C_Spell.GetSpellCooldownDuration goes straight into the Cooldown widget, which
+-- evaluates secrets natively. The fallback and the grey-out only branch on
+-- `isActive`, which is NeverSecret. All pcall-guarded (ADR-15).
+
+-- True while spellID's cooldown (GCD included) is running, used for the grey-out
+-- (its own setting, independent of the spiral). Builds without `isActive`
+-- simply never grey out.
+local function IsSpellCoolingDown(spellID)
+    if not (db.greyOnCooldown and spellID) then return false end
+    local ok, active = pcall(function()
+        local info = C_Spell.GetSpellCooldown(spellID)
+        return info and info.isActive == true
+    end)
+    return ok and active or false
+end
+
+-- Feed spellID's cooldown into a Cooldown frame (or clear it).
+local function UpdateCooldownSwipe(cd, spellID)
+    if not cd then return end
+    if not (db.showCooldownSwipe and spellID) then cd:Clear(); return end
+
+    local ok = false
+    if C_Spell.GetSpellCooldownDuration and cd.SetCooldownFromDurationObject then
+        ok = pcall(function()
+            local dur = C_Spell.GetSpellCooldownDuration(spellID)
+            if dur then
+                cd:SetCooldownFromDurationObject(dur, true)  -- clearIfZero: hide when ready
+            else
+                cd:Clear()
+            end
+        end)
+    end
+    if not ok then
+        ok = pcall(function()
+            local info = C_Spell.GetSpellCooldown(spellID)
+            if info and info.isActive then
+                cd:SetCooldown(info.startTime, info.duration, info.modRate)
+            else
+                cd:Clear()
+            end
+        end)
+    end
+    if not ok then cd:Clear() end
+end
+
+-- Re-apply the countdown-numbers option to every icon's spiral.
+local function ApplyCountdownNumbers()
+    local hide = not CountdownNumbersEnabled()
+    for i = 1, #slots do
+        if slots[i].cooldown then slots[i].cooldown:SetHideCountdownNumbers(hide) end
+    end
+    if procAlertFrame and procAlertFrame.cooldown then
+        procAlertFrame.cooldown:SetHideCountdownNumbers(hide)
+    end
+end
+
+-- Clear the swipe on every icon (setting turned off / edit mode).
+local function ClearAllCooldownSwipes()
+    for i = 1, #slots do
+        if slots[i].cooldown then slots[i].cooldown:Clear() end
+    end
+    if procAlertFrame and procAlertFrame.cooldown then procAlertFrame.cooldown:Clear() end
+end
+
 -- Shared out-of-range tint: desaturate + red when the spell cannot reach the target
 -- (Blizzard's Cooldown Manager look). `extraDesat` keeps the icon desaturated for
 -- another reason (a secondary slot on cooldown). Used by both the suggestion slots and
@@ -1268,7 +1378,8 @@ local function UpdateProcAlert(primarySpellID)
         if si and si.iconID then
             procAlertFrame.iconTexture:SetTexture(si.iconID)
             -- Fade the proc icon to red when out of range too, independent of its glow.
-            ApplyRangeTint(procAlertFrame.iconTexture, GetRealSlot(alertSpellID), false)
+            ApplyRangeTint(procAlertFrame.iconTexture, GetRealSlot(alertSpellID), IsSpellCoolingDown(alertSpellID))
+            UpdateCooldownSwipe(procAlertFrame.cooldown, alertSpellID)
             if db.showKeybind and procAlertFrame.keybindText then
                 procAlertFrame.keybindText:SetText(GetSpellKeybind(alertSpellID))
                 procAlertFrame.keybindText:Show()
@@ -1299,7 +1410,11 @@ end
 -- every slot, not just the primary, reacts) combined with the on-cooldown desaturation
 -- for secondary slots.
 local function ApplyIconTint(slot, i, entry)
-    ApplyRangeTint(slot.iconTexture, entry.realSlotID, i > 1 and entry.onCooldown)
+    local sid = (i == 1) and entry.spellID or (entry.overrideSpellID or entry.spellID)
+    -- Grey while the cooldown runs (GCD included) when greyOnCooldown is on;
+    -- secondaries always keep the tracked real-cooldown grey (pre-existing).
+    local extraDesat = IsSpellCoolingDown(sid) or (i > 1 and entry.onCooldown) or false
+    ApplyRangeTint(slot.iconTexture, entry.realSlotID, extraDesat)
 end
 
 Refresh = function()
@@ -1390,6 +1505,7 @@ Refresh = function()
                 end
                 slot.iconTexture:SetTexture(si.iconID)
                 ApplyIconTint(slot, i, entry)
+                UpdateCooldownSwipe(slot.cooldown, (i == 1) and entry.spellID or (entry.overrideSpellID or entry.spellID))
                 slot.frame:Show()
                 if db.showKeybind and slot.keybindText then
                     -- Two-stage lookup: prefer realSlotID direct binding, fall back to
@@ -1507,6 +1623,7 @@ display:Hide()  -- start hidden so the first Refresh that shows it fires OnShow 
 EditModeRender = function()
     display:Show()
 
+    ClearAllCooldownSwipes()
     for i = 1, db.numSuggestions do
         local s = slots[i]
         if s then
@@ -1592,6 +1709,7 @@ events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")   -- combat start
 events:RegisterEvent("PLAYER_REGEN_ENABLED")    -- combat end
 events:RegisterEvent("UPDATE_BINDINGS")
+events:RegisterEvent("CVAR_UPDATE")                  -- "Show Numbers for Cooldowns" toggle
 events:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
 events:RegisterEvent("ACTIONBAR_UPDATE_STATE")  -- fires when Rotation Assistant changes highlight
 events:RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW")  -- proc glow appears
@@ -1712,6 +1830,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             end)
         end
 
+    elseif event == "CVAR_UPDATE" then
+        -- "Show Numbers for Cooldowns" toggled in the game options.
+        if arg1 == "countdownForCooldowns" then ApplyCountdownNumbers() end
+
     elseif event == "ACTIONBAR_SLOT_CHANGED" or
            event == "UPDATE_BINDINGS" then
         -- Slot content or keybinding actually changed — rebuild the map then re-render.
@@ -1827,6 +1949,8 @@ local function PrintHelp()
     print("  /hkl keybind on|off        toggle keybind text")
     print("  /hkl range on|off          toggle out-of-range tint")
     print("  /hkl procglow on|off       toggle proc glow border pulse")
+    print("  /hkl swipe on|off          toggle GCD / cooldown spiral on the icons")
+    print("  /hkl grey on|off           toggle greying icons out while on cooldown / GCD")
     print("  /hkl kbsize <8–24>         set keybind text font size")
     print("  /hkl kbcolor <r> <g> <b>   set keybind text color (0–1 each; e.g. 1 0.82 0 = yellow)")
     print("  /hkl kboutline outline|thick|none  set keybind text outline style")
@@ -1948,6 +2072,26 @@ SlashCmdList["HEKILIGHT"] = function(msg)
         db.showOutOfRange = false
         Refresh()  -- re-render so the red tint clears from all slots immediately
         print("|cff88ccffHekiLight:|r " .. L["Out-of-range tint disabled."])
+
+    elseif msg == "swipe on" then
+        db.showCooldownSwipe = true
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown spiral enabled."])
+
+    elseif msg == "swipe off" then
+        db.showCooldownSwipe = false
+        ClearAllCooldownSwipes()
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown spiral disabled."])
+
+    elseif msg == "grey on" or msg == "gray on" then
+        db.greyOnCooldown = true
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown grey-out enabled."])
+
+    elseif msg == "grey off" or msg == "gray off" then
+        db.greyOnCooldown = false
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown grey-out disabled."])
 
     elseif msg == "procglow on" then
         db.showProcGlow = true
