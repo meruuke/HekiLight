@@ -254,4 +254,5 @@ The `ignoredSpells` list is inherently class-specific: a spell ignored on a Warl
 - Keybind/edit labels moved to a `textLayer` child above the cooldown frame; native proc glow overlays raised to `frame level + 3` so they draw over the swipe.
 - Extended (same PR) to every shown icon: secondary slots (using the talent-override spell ID) and the proc-alert slot, via the shared `AddCooldownSwipe` / `UpdateCooldownSwipe` / `IsSpellCoolingDown` helpers.
 - Icons are also desaturated while the cooldown runs (GCD included), via `IsPrimaryCoolingDown`, which branches only on `isActive` (NeverSecret).
+- The grey-out is its own setting, `greyOnCooldown` (default on, Display checkbox, `/hkl grey on|off`), independent of the spiral.
 - New setting `showCooldownSwipe` (default on), Display checkbox, `/hkl swipe on|off`.

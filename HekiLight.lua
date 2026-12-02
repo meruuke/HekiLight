@@ -51,7 +51,8 @@ local DEFAULTS = {
     showKeybind    = true,
     showOutOfRange = true,
     showProcGlow   = true,    -- pulse border gold when the suggested spell has an active proc glow
-    showCooldownSwipe = true, -- action-bar style cooldown spiral (GCD + spell CD) on the primary icon
+    showCooldownSwipe = true, -- action-bar style cooldown spiral (GCD + spell CD) on every icon
+    greyOnCooldown    = true, -- desaturate an icon while its cooldown (GCD included) runs
     pollRate       = 0.05,   -- how often (seconds) to refresh while in combat
     minimapAngle   = 225,    -- degrees around minimap (0=right, 90=top, 180=left, 270=bottom)
     minimapShow    = true,
@@ -1242,10 +1243,11 @@ end
 -- evaluates secrets natively. The fallback and the grey-out only branch on
 -- `isActive`, which is NeverSecret. All pcall-guarded (ADR-15).
 
--- True while spellID's cooldown (GCD included) is running. Builds without
--- `isActive` simply never grey out.
+-- True while spellID's cooldown (GCD included) is running, used for the grey-out
+-- (its own setting, independent of the spiral). Builds without `isActive`
+-- simply never grey out.
 local function IsSpellCoolingDown(spellID)
-    if not (db.showCooldownSwipe and spellID) then return false end
+    if not (db.greyOnCooldown and spellID) then return false end
     local ok, active = pcall(function()
         local info = C_Spell.GetSpellCooldown(spellID)
         return info and info.isActive == true
@@ -1390,8 +1392,8 @@ end
 -- for secondary slots.
 local function ApplyIconTint(slot, i, entry)
     local sid = (i == 1) and entry.spellID or (entry.overrideSpellID or entry.spellID)
-    -- Grey while the spiral runs (GCD included); secondaries also keep the
-    -- tracked real-cooldown flag so they stay grey when the swipe is turned off.
+    -- Grey while the cooldown runs (GCD included) when greyOnCooldown is on;
+    -- secondaries always keep the tracked real-cooldown grey (pre-existing).
     local extraDesat = IsSpellCoolingDown(sid) or (i > 1 and entry.onCooldown) or false
     ApplyRangeTint(slot.iconTexture, entry.realSlotID, extraDesat)
 end
@@ -1924,6 +1926,7 @@ local function PrintHelp()
     print("  /hkl range on|off          toggle out-of-range tint")
     print("  /hkl procglow on|off       toggle proc glow border pulse")
     print("  /hkl swipe on|off          toggle GCD / cooldown spiral on the icons")
+    print("  /hkl grey on|off           toggle greying icons out while on cooldown / GCD")
     print("  /hkl kbsize <8–24>         set keybind text font size")
     print("  /hkl kbcolor <r> <g> <b>   set keybind text color (0–1 each; e.g. 1 0.82 0 = yellow)")
     print("  /hkl kboutline outline|thick|none  set keybind text outline style")
@@ -2054,8 +2057,17 @@ SlashCmdList["HEKILIGHT"] = function(msg)
     elseif msg == "swipe off" then
         db.showCooldownSwipe = false
         ClearAllCooldownSwipes()
-        Refresh()  -- also drops the cooldown grey-out
         print("|cff88ccffHekiLight:|r " .. L["Cooldown spiral disabled."])
+
+    elseif msg == "grey on" or msg == "gray on" then
+        db.greyOnCooldown = true
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown grey-out enabled."])
+
+    elseif msg == "grey off" or msg == "gray off" then
+        db.greyOnCooldown = false
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown grey-out disabled."])
 
     elseif msg == "procglow on" then
         db.showProcGlow = true
