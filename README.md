@@ -14,7 +14,7 @@ Enable it in **Interface → Combat → Rotation Assistant**, then let HekiLight
 - 🥇 First icon is always the **currently highlighted suggestion** — the spell to cast right now
 - 🚫 Secondary slots **grey out** spells that are on cooldown
 - 🙈 **Ignore list** — permanently hide specific spells from the secondary slots via the settings panel or `/hkl ignore`
-- 🌀 **Cooldown spiral** on every icon (suggestions and proc alert) — the same swipe your action bars show, spinning on every GCD and on each spell's own cooldown. Icons also grey out until they're ready (`/hkl swipe on|off`, `/hkl grey on|off`)
+- 🌀 **Cooldown spiral** on every icon (suggestions and proc alert) — the same swipe your action bars show, spinning on every GCD and on each spell's own cooldown, with countdown numbers when the game's "Show Numbers for Cooldowns" option is on. Icons also grey out until they're ready (`/hkl swipe on|off`, `/hkl grey on|off`)
 - ⌨️ Displays the **keybind** for the primary spell (just like Hekili did)
 - 🔴 **Out-of-range fade** — icons desaturate and tint red on **every slot** when the spell can't reach your target, updating live as you move (just like Blizzard's Cooldown Manager)
 - ✨ **Proc glow** — Blizzard's **native proc glow** (a gold border with travelling wisps) lights up the suggested spell the moment it procs

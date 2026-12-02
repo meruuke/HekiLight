@@ -521,8 +521,16 @@ local function ApplyKeybindAnchor()
     end
 end
 
+-- Follow Blizzard's "Show Numbers for Cooldowns" option (Options → Action Bars),
+-- the same CVar the action bars use for their countdown text.
+local function CountdownNumbersEnabled()
+    local ok, on = pcall(GetCVarBool, "countdownForCooldowns")
+    return ok and on or false
+end
+
 -- Cooldown spiral for an icon frame — same look as an action-bar cooldown: dark
--- radial swipe, no edge line, no end-of-cooldown bling, no numbers. Driven by
+-- radial swipe, no edge line, no end-of-cooldown bling; countdown numbers only
+-- when the game option is on (re-applied on CVAR_UPDATE). Driven by
 -- UpdateCooldownSwipe() (ADR-15). The given font strings are re-parented to a
 -- holder one level above the swipe, since a child Cooldown frame would otherwise
 -- draw over its parent's OVERLAY text (keybind / edit labels).
@@ -532,7 +540,7 @@ local function AddCooldownSwipe(frame, ...)
     cd:SetFrameLevel(frame:GetFrameLevel() + 1)
     cd:SetDrawEdge(false)
     cd:SetDrawBling(false)
-    cd:SetHideCountdownNumbers(true)
+    cd:SetHideCountdownNumbers(not CountdownNumbersEnabled())
     local textLayer = CreateFrame("Frame", nil, frame)
     textLayer:SetAllPoints(frame)
     textLayer:SetFrameLevel(cd:GetFrameLevel() + 1)
@@ -1284,6 +1292,17 @@ local function UpdateCooldownSwipe(cd, spellID)
     if not ok then cd:Clear() end
 end
 
+-- Re-apply the countdown-numbers option to every icon's spiral.
+local function ApplyCountdownNumbers()
+    local hide = not CountdownNumbersEnabled()
+    for i = 1, #slots do
+        if slots[i].cooldown then slots[i].cooldown:SetHideCountdownNumbers(hide) end
+    end
+    if procAlertFrame and procAlertFrame.cooldown then
+        procAlertFrame.cooldown:SetHideCountdownNumbers(hide)
+    end
+end
+
 -- Clear the swipe on every icon (setting turned off / edit mode).
 local function ClearAllCooldownSwipes()
     for i = 1, #slots do
@@ -1690,6 +1709,7 @@ events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")   -- combat start
 events:RegisterEvent("PLAYER_REGEN_ENABLED")    -- combat end
 events:RegisterEvent("UPDATE_BINDINGS")
+events:RegisterEvent("CVAR_UPDATE")                  -- "Show Numbers for Cooldowns" toggle
 events:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
 events:RegisterEvent("ACTIONBAR_UPDATE_STATE")  -- fires when Rotation Assistant changes highlight
 events:RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW")  -- proc glow appears
@@ -1809,6 +1829,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 Refresh()
             end)
         end
+
+    elseif event == "CVAR_UPDATE" then
+        -- "Show Numbers for Cooldowns" toggled in the game options.
+        if arg1 == "countdownForCooldowns" then ApplyCountdownNumbers() end
 
     elseif event == "ACTIONBAR_SLOT_CHANGED" or
            event == "UPDATE_BINDINGS" then
