@@ -240,17 +240,18 @@ The `ignoredSpells` list is inherently class-specific: a spell ignored on a Warl
 
 ---
 
-## ADR-15: Primary-Icon Cooldown Spiral via DurationObject
+## ADR-15: Icon Cooldown Spiral via DurationObject
 
 **Date:** 2026-12-02  
 **Status:** Accepted
 
 **Context:** A cooldown spiral on the primary icon (like an action button's GCD/cooldown swipe) was tried early on (`showCooldown`, removed in `6faffcd` as "never rendered reliably"). That code did `local startTime = cd.startTime; if startTime > 0 then ... end` inside a `pcall`. In 12.x combat, `C_Spell.GetSpellCooldown` returns **secret** `startTime`/`duration`, so the `>` comparison threw every time, the `pcall` failed, and the error path hid the frame — the spiral could only ever appear out of combat. Blaming Rotation Assistant taint was a misdiagnosis: the spell ID comes from `C_AssistedCombat` fine; it was the Lua-side comparison of a secret number that failed.
 
-**Decision:** Never read or compare cooldown numbers in addon Lua. `UpdatePrimaryCooldown(spellID)` hands `C_Spell.GetSpellCooldownDuration(spellID)` (12.0+, a `DurationObject`; `ignoreGCD` left false so the GCD is included) directly to `Cooldown:SetCooldownFromDurationObject(dur, true)`; the widget evaluates secrets natively and `clearIfZero` hides it when ready. Fallback for builds without those methods: `C_Spell.GetSpellCooldown`, branching only on `isActive` (documented NeverSecret) and passing the raw fields to `SetCooldown`. Both pcall-guarded; any failure clears the swipe. Called every poll from `Refresh` for the primary slot only, so it follows suggestion changes and newly started GCDs without extra events.
+**Decision:** Never read or compare cooldown numbers in addon Lua. `UpdatePrimaryCooldown(spellID)` (now `UpdateCooldownSwipe(cd, spellID)`) hands `C_Spell.GetSpellCooldownDuration(spellID)` (12.0+, a `DurationObject`; `ignoreGCD` left false so the GCD is included) directly to `Cooldown:SetCooldownFromDurationObject(dur, true)`; the widget evaluates secrets natively and `clearIfZero` hides it when ready. Fallback for builds without those methods: `C_Spell.GetSpellCooldown`, branching only on `isActive` (documented NeverSecret) and passing the raw fields to `SetCooldown`. Both pcall-guarded; any failure clears the swipe. Called every poll from `Refresh` for the primary slot only, so it follows suggestion changes and newly started GCDs without extra events.
 
 **Consequences:**
 - Primary icon spins on every GCD and through the suggested spell's own cooldown, matching action bars (no edge, no bling, no countdown numbers — OmniCC-style addons can still add numbers).
 - Keybind/edit labels moved to a `textLayer` child above the cooldown frame; native proc glow overlays raised to `frame level + 3` so they draw over the swipe.
-- The primary icon is also desaturated while the cooldown runs (GCD included), via `IsPrimaryCoolingDown`, which branches only on `isActive` (NeverSecret).
+- Extended (same PR) to every shown icon: secondary slots (using the talent-override spell ID) and the proc-alert slot, via the shared `AddCooldownSwipe` / `UpdateCooldownSwipe` / `IsSpellCoolingDown` helpers.
+- Icons are also desaturated while the cooldown runs (GCD included), via `IsPrimaryCoolingDown`, which branches only on `isActive` (NeverSecret).
 - New setting `showCooldownSwipe` (default on), Display checkbox, `/hkl swipe on|off`.

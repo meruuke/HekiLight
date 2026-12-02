@@ -243,11 +243,14 @@ function BuildSettingsPanel()
         function() return db.showOutOfRange end,
         function(v) db.showOutOfRange = v; Refresh() end)
     CB(dispBody, cur, L["Show cooldown spiral"],
-        L["Show an action-bar style cooldown spiral (including the GCD) on the main suggestion icon, and grey it out until the spell is ready."],
+        L["Show an action-bar style cooldown spiral (including the GCD) on every icon, and grey it out until the spell is ready."],
         function() return db.showCooldownSwipe end,
         function(v)
             db.showCooldownSwipe = v
-            if not v and slots[1] and slots[1].cooldown then slots[1].cooldown:Clear() end
+            if not v then
+                for i = 1, MAX_SLOTS do if slots[i] and slots[i].cooldown then slots[i].cooldown:Clear() end end
+                if procAlertFrame and procAlertFrame.cooldown then procAlertFrame.cooldown:Clear() end
+            end
             Refresh()
         end)
     CB(dispBody, cur, L["Spell Proc Glow"],

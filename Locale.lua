@@ -71,8 +71,8 @@ if GetLocale() == "ptBR" then
     L["Fade the icon to red when the suggested spell cannot reach your target."]
         = "Esmaece o ícone em vermelho quando a magia sugerida não alcança o alvo."
     L["Show cooldown spiral"] = "Exibir espiral de recarga"
-    L["Show an action-bar style cooldown spiral (including the GCD) on the main suggestion icon, and grey it out until the spell is ready."]
-        = "Exibe uma espiral de recarga igual à da barra de ações (incluindo o GCD) no ícone da sugestão principal e o deixa cinza até a magia estar pronta."
+    L["Show an action-bar style cooldown spiral (including the GCD) on every icon, and grey it out until the spell is ready."]
+        = "Exibe uma espiral de recarga igual à da barra de ações (incluindo o GCD) em todos os ícones e os deixa cinza até a magia estar pronta."
     L["Spell Proc Glow"] = "Brilho de Proc"
     L["Pulse the icon border gold when the suggested spell has an active proc glow."]
         = "Pulsa a borda do ícone em dourado quando a magia sugerida tem um proc ativo."
