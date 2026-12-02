@@ -51,6 +51,7 @@ local DEFAULTS = {
     showKeybind    = true,
     showOutOfRange = true,
     showProcGlow   = true,    -- pulse border gold when the suggested spell has an active proc glow
+    showCooldownSwipe = true, -- action-bar style cooldown spiral (GCD + spell CD) on the primary icon
     pollRate       = 0.05,   -- how often (seconds) to refresh while in combat
     minimapAngle   = 225,    -- degrees around minimap (0=right, 90=top, 180=left, 270=bottom)
     minimapShow    = true,
@@ -582,6 +583,27 @@ local function BuildSlots()
         slot.editLabel:SetTextColor(1, 1, 0.3, 0.9)
         slot.editLabel:Hide()
 
+        if i == 1 then
+            -- Cooldown spiral (primary slot only) — same look as an action-bar
+            -- cooldown: dark radial swipe, no edge line, no end-of-cooldown bling.
+            -- Driven by UpdatePrimaryCooldown() from Refresh (see ADR-15 for why it
+            -- works in combat now when the old attempt didn't).
+            slot.cooldown = CreateFrame("Cooldown", nil, slot.frame, "CooldownFrameTemplate")
+            slot.cooldown:SetAllPoints(slot.frame)
+            slot.cooldown:SetFrameLevel(slot.frame:GetFrameLevel() + 1)
+            slot.cooldown:SetDrawEdge(false)
+            slot.cooldown:SetDrawBling(false)
+            slot.cooldown:SetHideCountdownNumbers(true)
+            -- Keep the keybind / edit labels above the swipe: a child Cooldown frame
+            -- draws over its parent's OVERLAY layer, so re-parent the text to a
+            -- holder frame one level above the cooldown.
+            slot.textLayer = CreateFrame("Frame", nil, slot.frame)
+            slot.textLayer:SetAllPoints(slot.frame)
+            slot.textLayer:SetFrameLevel(slot.cooldown:GetFrameLevel() + 1)
+            slot.keybindText:SetParent(slot.textLayer)
+            slot.editLabel:SetParent(slot.textLayer)
+        end
+
         slot.frame:Hide()
         slots[i] = slot
     end
@@ -1096,6 +1118,8 @@ local function EnsureNativeAlert(frame)
 
     overlay.hklKind = kind
     frame.hklAlert  = overlay
+    -- Sit above the primary slot's cooldown swipe and keybind layer.
+    overlay:SetFrameLevel(frame:GetFrameLevel() + 3)
     -- The flipbook template's start anim leaves its texture on the last frame; hide it
     -- when it finishes so only the looping wisps remain.
     if kind == "flipbook" and overlay.ProcStartAnim and overlay.ProcStartFlipbook then
@@ -1302,6 +1326,45 @@ local function ApplyIconTint(slot, i, entry)
     ApplyRangeTint(slot.iconTexture, entry.realSlotID, i > 1 and entry.onCooldown)
 end
 
+-- Cooldown spiral on the primary icon. Shows the suggested spell's own cooldown,
+-- which already includes the GCD (ignoreGCD defaults to false), so it spins on
+-- every GCD and on real cooldowns alike — exactly what an action button shows.
+--
+-- In combat C_Spell.GetSpellCooldown returns *secret* startTime/duration, so the
+-- old attempt (`if startTime > 0`) threw inside its pcall and always hid the
+-- swipe. We never read or compare the numbers here: the DurationObject from
+-- C_Spell.GetSpellCooldownDuration goes straight into the Cooldown widget, which
+-- evaluates secrets natively. The fallback only branches on `isActive`, which is
+-- NeverSecret. Both paths are pcall-guarded; any failure just clears the swipe.
+local function UpdatePrimaryCooldown(spellID)
+    local cd = slots[1] and slots[1].cooldown
+    if not cd then return end
+    if not (db.showCooldownSwipe and spellID) then cd:Clear(); return end
+
+    local ok = false
+    if C_Spell.GetSpellCooldownDuration and cd.SetCooldownFromDurationObject then
+        ok = pcall(function()
+            local dur = C_Spell.GetSpellCooldownDuration(spellID)
+            if dur then
+                cd:SetCooldownFromDurationObject(dur, true)  -- clearIfZero: hide when ready
+            else
+                cd:Clear()
+            end
+        end)
+    end
+    if not ok then
+        ok = pcall(function()
+            local info = C_Spell.GetSpellCooldown(spellID)
+            if info and info.isActive then
+                cd:SetCooldown(info.startTime, info.duration, info.modRate)
+            else
+                cd:Clear()
+            end
+        end)
+    end
+    if not ok then cd:Clear() end
+end
+
 Refresh = function()
     if #slots == 0 then return end  -- BuildSlots not yet called
     if editMode then EditModeRender(); return end  -- edit mode: placeholder rendering, skip normal RA logic
@@ -1390,6 +1453,7 @@ Refresh = function()
                 end
                 slot.iconTexture:SetTexture(si.iconID)
                 ApplyIconTint(slot, i, entry)
+                if i == 1 then UpdatePrimaryCooldown(entry.spellID) end
                 slot.frame:Show()
                 if db.showKeybind and slot.keybindText then
                     -- Two-stage lookup: prefer realSlotID direct binding, fall back to
@@ -1517,6 +1581,7 @@ EditModeRender = function()
             end
             s.iconTexture:SetDesaturated(false)
             s.iconTexture:SetVertexColor(1, 1, 1)
+            if s.cooldown    then s.cooldown:Clear() end
             if s.editLabel   then s.editLabel:Show() end
             if s.keybindText then s.keybindText:Hide() end
         end
@@ -1827,6 +1892,7 @@ local function PrintHelp()
     print("  /hkl keybind on|off        toggle keybind text")
     print("  /hkl range on|off          toggle out-of-range tint")
     print("  /hkl procglow on|off       toggle proc glow border pulse")
+    print("  /hkl swipe on|off          toggle GCD / cooldown spiral on the main icon")
     print("  /hkl kbsize <8–24>         set keybind text font size")
     print("  /hkl kbcolor <r> <g> <b>   set keybind text color (0–1 each; e.g. 1 0.82 0 = yellow)")
     print("  /hkl kboutline outline|thick|none  set keybind text outline style")
@@ -1948,6 +2014,16 @@ SlashCmdList["HEKILIGHT"] = function(msg)
         db.showOutOfRange = false
         Refresh()  -- re-render so the red tint clears from all slots immediately
         print("|cff88ccffHekiLight:|r " .. L["Out-of-range tint disabled."])
+
+    elseif msg == "swipe on" then
+        db.showCooldownSwipe = true
+        Refresh()
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown spiral enabled."])
+
+    elseif msg == "swipe off" then
+        db.showCooldownSwipe = false
+        if slots[1] and slots[1].cooldown then slots[1].cooldown:Clear() end
+        print("|cff88ccffHekiLight:|r " .. L["Cooldown spiral disabled."])
 
     elseif msg == "procglow on" then
         db.showProcGlow = true

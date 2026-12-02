@@ -70,6 +70,9 @@ if GetLocale() == "ptBR" then
     L["Show out-of-range tint"] = "Exibir tinta fora de alcance"
     L["Fade the icon to red when the suggested spell cannot reach your target."]
         = "Esmaece o ícone em vermelho quando a magia sugerida não alcança o alvo."
+    L["Show cooldown spiral"] = "Exibir espiral de recarga"
+    L["Show an action-bar style cooldown spiral (including the GCD) on the main suggestion icon."]
+        = "Exibe uma espiral de recarga igual à da barra de ações (incluindo o GCD) no ícone da sugestão principal."
     L["Spell Proc Glow"] = "Brilho de Proc"
     L["Pulse the icon border gold when the suggested spell has an active proc glow."]
         = "Pulsa a borda do ícone em dourado quando a magia sugerida tem um proc ativo."
@@ -183,6 +186,8 @@ if GetLocale() == "ptBR" then
     L["Out-of-range tint disabled."]    = "Tinta fora de alcance desativada."
     L["Proc glow border enabled."]      = "Borda de proc ativada."
     L["Proc glow border disabled."]     = "Borda de proc desativada."
+    L["Cooldown spiral enabled."]       = "Espiral de recarga ativada."
+    L["Cooldown spiral disabled."]      = "Espiral de recarga desativada."
     L["kbsize must be between 8 and 24."] = "kbsize deve estar entre 8 e 24."
     L["Keybind color set."]             = "Cor do atalho definida."
     L["Usage: /hkl kbcolor <r> <g> <b>  (values 0–1, e.g. 1 0.82 0 for yellow)"]

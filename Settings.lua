@@ -242,6 +242,14 @@ function BuildSettingsPanel()
         L["Fade the icon to red when the suggested spell cannot reach your target."],
         function() return db.showOutOfRange end,
         function(v) db.showOutOfRange = v; Refresh() end)
+    CB(dispBody, cur, L["Show cooldown spiral"],
+        L["Show an action-bar style cooldown spiral (including the GCD) on the main suggestion icon."],
+        function() return db.showCooldownSwipe end,
+        function(v)
+            db.showCooldownSwipe = v
+            if not v and slots[1] and slots[1].cooldown then slots[1].cooldown:Clear() end
+            Refresh()
+        end)
     CB(dispBody, cur, L["Spell Proc Glow"],
         L["Pulse the icon border gold when the suggested spell has an active proc glow."],
         function() return db.showProcGlow end,
