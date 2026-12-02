@@ -243,7 +243,7 @@ function BuildSettingsPanel()
         function() return db.showOutOfRange end,
         function(v) db.showOutOfRange = v; Refresh() end)
     CB(dispBody, cur, L["Show cooldown spiral"],
-        L["Show an action-bar style cooldown spiral (including the GCD) on the main suggestion icon."],
+        L["Show an action-bar style cooldown spiral (including the GCD) on the main suggestion icon, and grey it out until the spell is ready."],
         function() return db.showCooldownSwipe end,
         function(v)
             db.showCooldownSwipe = v

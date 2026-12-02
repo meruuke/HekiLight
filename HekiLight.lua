@@ -1322,8 +1322,27 @@ end
 -- Per-slot icon tint: out-of-range red fade (checked on the slot's own realSlotID so
 -- every slot, not just the primary, reacts) combined with the on-cooldown desaturation
 -- for secondary slots.
+-- True while the primary spell's cooldown (GCD included) is running. Reads only
+-- `isActive`, which Blizzard marks NeverSecret, so it is safe to branch on in
+-- combat (startTime/duration are secret and must never be compared — ADR-15).
+-- Builds without `isActive` simply never grey out.
+local function IsPrimaryCoolingDown(spellID)
+    if not (db.showCooldownSwipe and spellID) then return false end
+    local ok, active = pcall(function()
+        local info = C_Spell.GetSpellCooldown(spellID)
+        return info and info.isActive == true
+    end)
+    return ok and active or false
+end
+
 local function ApplyIconTint(slot, i, entry)
-    ApplyRangeTint(slot.iconTexture, entry.realSlotID, i > 1 and entry.onCooldown)
+    local extraDesat
+    if i == 1 then
+        extraDesat = IsPrimaryCoolingDown(entry.spellID)  -- grey while the spiral runs
+    else
+        extraDesat = entry.onCooldown
+    end
+    ApplyRangeTint(slot.iconTexture, entry.realSlotID, extraDesat)
 end
 
 -- Cooldown spiral on the primary icon. Shows the suggested spell's own cooldown,

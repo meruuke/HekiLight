@@ -252,4 +252,5 @@ The `ignoredSpells` list is inherently class-specific: a spell ignored on a Warl
 **Consequences:**
 - Primary icon spins on every GCD and through the suggested spell's own cooldown, matching action bars (no edge, no bling, no countdown numbers — OmniCC-style addons can still add numbers).
 - Keybind/edit labels moved to a `textLayer` child above the cooldown frame; native proc glow overlays raised to `frame level + 3` so they draw over the swipe.
+- The primary icon is also desaturated while the cooldown runs (GCD included), via `IsPrimaryCoolingDown`, which branches only on `isActive` (NeverSecret).
 - New setting `showCooldownSwipe` (default on), Display checkbox, `/hkl swipe on|off`.
