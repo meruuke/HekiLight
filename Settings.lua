@@ -242,6 +242,21 @@ function BuildSettingsPanel()
         L["Fade the icon to red when the suggested spell cannot reach your target."],
         function() return db.showOutOfRange end,
         function(v) db.showOutOfRange = v; Refresh() end)
+    CB(dispBody, cur, L["Show cooldown spiral"],
+        L["Show an action-bar style cooldown spiral (including the GCD) on every icon."],
+        function() return db.showCooldownSwipe end,
+        function(v)
+            db.showCooldownSwipe = v
+            if not v then
+                for i = 1, MAX_SLOTS do if slots[i] and slots[i].cooldown then slots[i].cooldown:Clear() end end
+                if procAlertFrame and procAlertFrame.cooldown then procAlertFrame.cooldown:Clear() end
+            end
+            Refresh()
+        end)
+    CB(dispBody, cur, L["Grey out icons on cooldown"],
+        L["Desaturate an icon while its spell is on cooldown or the GCD, until it is ready."],
+        function() return db.greyOnCooldown end,
+        function(v) db.greyOnCooldown = v; Refresh() end)
     CB(dispBody, cur, L["Spell Proc Glow"],
         L["Pulse the icon border gold when the suggested spell has an active proc glow."],
         function() return db.showProcGlow end,
